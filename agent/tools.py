@@ -21,6 +21,14 @@ def get_health(isim):
     )
     return json.loads(sonuc.stdout)
 
+def get_logs(isim, satir_sayisi=20):
+    """Bir container'in son loglarini getirir (salt okunur)."""
+    sonuc = subprocess.run(
+        ["docker", "logs", "--tail", str(satir_sayisi), isim],
+        capture_output=True, text=True
+    )
+    return sonuc.stdout + sonuc.stderr
+
 if __name__ == "__main__":
     for c in list_containers():
         print(c)
