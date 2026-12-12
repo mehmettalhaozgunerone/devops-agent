@@ -2,10 +2,12 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 
 OLLAMA_URL = "http://172.16.7.97:11434/api/chat"
 MODEL = "AtaZeka:5b"
+PROMETHEUS_URL = "http://localhost:9090/api/v1/query"
 AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -33,6 +35,22 @@ def get_health(name):
     return run(["docker", "inspect", "--format", fmt, name])
 
 
+def get_restart_trend(name):
+    sorgu = (f'max_over_time(devops_restart_count{{name="{name}"}}[5m]) - '
+             f'min_over_time(devops_restart_count{{name="{name}"}}[5m])')
+    url = PROMETHEUS_URL + "?" + urllib.parse.urlencode({"query": sorgu})
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return f"Prometheus'a ulasilamadi: {e}"
+    sonuc = data.get("data", {}).get("result", [])
+    if not sonuc:
+        return f"{name} icin Prometheus'ta veri yok."
+    sayi = int(float(sonuc[0]["value"][1]))
+    return f"{name} son 5 dakikada {sayi} kez yeniden basladi (Prometheus)."
+
+
 REPAIRS = {
     "healthcheck": "repair.py",      # 01-healthcheck: yanlis health-check adresi
     "missing_env": "repair_env.py",  # 02-missing-env: eksik ortam degiskeni
@@ -50,6 +68,7 @@ def run_repair(kind):
 TOOL_FUNCS = {"list_containers": list_containers,
               "get_logs": get_logs,
               "get_health": get_health,
+              "get_restart_trend": get_restart_trend,
               "run_repair": run_repair}
 
 TOOLS = [
@@ -68,6 +87,13 @@ TOOLS = [
         "description": ("Bir konteynerin durumunu (running/exited/restarting), "
                         "sağlık durumunu (healthy/unhealthy), yeniden başlama "
                         "sayısını ve çıkış kodunu verir."),
+        "parameters": {"type": "object",
+                       "properties": {"name": {"type": "string"}},
+                       "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "get_restart_trend",
+        "description": ("Prometheus'tan bir konteynerin son 5 dakikada kaç kez "
+                        "yeniden başladığını getirir. Crash loop kanıtı için kullan."),
         "parameters": {"type": "object",
                        "properties": {"name": {"type": "string"}},
                        "required": ["name"]}}},
@@ -100,11 +126,13 @@ if __name__ == "__main__":
     messages = [
         {"role": "system", "content":
             "Sen bir DevOps ajanısın. Önce konteynerleri listele. Her şüpheli "
-            "konteyner için get_health ile durumuna bak, gerekirse loglarını oku. "
-            "Sadece kanıt run_repair açıklamasındaki koşula uyuyorsa tamir başlat. "
-            "Konteyner sadece durmuşsa (exited) tamir yapma, raporda belirt. "
-            "Tamirden sonra get_health ile tekrar kontrol et. Sonunda kısa Türkçe "
-            "rapor yaz: ne buldun, kanıtın ne, ne yaptın, son durum ne."},
+            "konteyner için get_health ile durumuna bak. Yeniden başlayan "
+            "konteynerler için get_restart_trend ile Prometheus'tan kanıt al. "
+            "Gerekirse loglarını oku. Sadece kanıt run_repair açıklamasındaki "
+            "koşula uyuyorsa tamir başlat. Konteyner sadece durmuşsa (exited) "
+            "tamir yapma, raporda belirt. Tamirden sonra get_health ile tekrar "
+            "kontrol et. Sonunda kısa Türkçe rapor yaz: ne buldun, kanıtın ne "
+            "(sayılarla), ne yaptın, son durum ne."},
         {"role": "user", "content": "Sistemimde bir sorun var mı? Varsa düzelt."},
     ]
 
