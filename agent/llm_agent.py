@@ -25,6 +25,14 @@ def get_logs(name):
     return run(["docker", "logs", "--tail", "50", name])
 
 
+def get_health(name):
+    fmt = ("durum={{.State.Status}} "
+           "saglik={{if .State.Health}}{{.State.Health.Status}}{{else}}yok{{end}} "
+           "yeniden_baslama={{.RestartCount}} "
+           "cikis_kodu={{.State.ExitCode}}")
+    return run(["docker", "inspect", "--format", fmt, name])
+
+
 REPAIRS = {
     "healthcheck": "repair.py",      # 01-healthcheck: yanlis health-check adresi
     "missing_env": "repair_env.py",  # 02-missing-env: eksik ortam degiskeni
@@ -35,13 +43,13 @@ def run_repair(kind):
     if kind not in REPAIRS:
         return "Boyle bir tamir yok. Secenekler: " + ", ".join(REPAIRS)
     print(f"\n>>> Tamir baslatiliyor: {REPAIRS[kind]}")
-    # Tamir kodu kullanicidan kendisi onay ister (e/h)
     subprocess.run([sys.executable, REPAIRS[kind]], cwd=AGENT_DIR)
-    return "Tamir kodu calisti. Sonucu kontrol etmek icin konteynerleri tekrar listele."
+    return "Tamir kodu calisti. Sonucu get_health ile kontrol et."
 
 
 TOOL_FUNCS = {"list_containers": list_containers,
               "get_logs": get_logs,
+              "get_health": get_health,
               "run_repair": run_repair}
 
 TOOLS = [
@@ -53,16 +61,23 @@ TOOLS = [
         "name": "get_logs",
         "description": "Bir konteynerin son 50 satır logunu getirir.",
         "parameters": {"type": "object",
-                       "properties": {"name": {"type": "string",
-                                               "description": "Konteyner adı"}},
+                       "properties": {"name": {"type": "string"}},
+                       "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "get_health",
+        "description": ("Bir konteynerin durumunu (running/exited/restarting), "
+                        "sağlık durumunu (healthy/unhealthy), yeniden başlama "
+                        "sayısını ve çıkış kodunu verir."),
+        "parameters": {"type": "object",
+                       "properties": {"name": {"type": "string"}},
                        "required": ["name"]}}},
     {"type": "function", "function": {
         "name": "run_repair",
         "description": ("Bilinen bir sorun için onaylı tamir başlatır. "
-                        "'healthcheck': konteyner unhealthy, health-check adresi yanlış. "
-                        "'missing_env': konteyner çöküyor, loglarda KeyError ile "
-                        "eksik ortam değişkeni var. Kullanıcı onay vermeden "
-                        "hiçbir şey değişmez."),
+                        "'healthcheck': SADECE konteyner çalışıyor ama saglik=unhealthy ise. "
+                        "'missing_env': SADECE konteyner sürekli yeniden başlıyor ve "
+                        "loglarda KeyError ile eksik ortam değişkeni varsa. "
+                        "Kullanıcı onay vermeden hiçbir şey değişmez."),
         "parameters": {"type": "object",
                        "properties": {"kind": {"type": "string",
                                                "enum": ["healthcheck", "missing_env"]}},
@@ -84,15 +99,16 @@ def chat(messages):
 if __name__ == "__main__":
     messages = [
         {"role": "system", "content":
-            "Sen bir DevOps ajanısın. Araçları kullanarak sorunlu "
-            "konteynerleri bul ve loglarına bak. Sorun bilinen bir türse "
-            "run_repair ile tamiri başlat. Tamirden sonra konteynerleri "
-            "tekrar kontrol et. Sonunda kısa Türkçe bir rapor yaz: "
-            "ne buldun, ne yaptın, son durum ne."},
+            "Sen bir DevOps ajanısın. Önce konteynerleri listele. Her şüpheli "
+            "konteyner için get_health ile durumuna bak, gerekirse loglarını oku. "
+            "Sadece kanıt run_repair açıklamasındaki koşula uyuyorsa tamir başlat. "
+            "Konteyner sadece durmuşsa (exited) tamir yapma, raporda belirt. "
+            "Tamirden sonra get_health ile tekrar kontrol et. Sonunda kısa Türkçe "
+            "rapor yaz: ne buldun, kanıtın ne, ne yaptın, son durum ne."},
         {"role": "user", "content": "Sistemimde bir sorun var mı? Varsa düzelt."},
     ]
 
-    for step in range(12):
+    for step in range(15):
         print(f"\n[Adım {step + 1}] LLM düşünüyor...")
         msg = chat(messages)
         messages.append(msg)
