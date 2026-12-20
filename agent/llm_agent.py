@@ -6,7 +6,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from audit import log_event  # AUDIT
+from audit import log_event
 
 OLLAMA_URL = "http://172.16.7.97:11434/api/chat"
 MODEL = "AtaZeka:5b"
@@ -34,7 +34,8 @@ def get_health(name):
     fmt = ("durum={{.State.Status}} "
            "saglik={{if .State.Health}}{{.State.Health.Status}}{{else}}yok{{end}} "
            "yeniden_baslama={{.RestartCount}} "
-           "cikis_kodu={{.State.ExitCode}}")
+           "cikis_kodu={{.State.ExitCode}} "
+           "oom={{.State.OOMKilled}}")  # YENI
     return run(["docker", "inspect", "--format", fmt, name])
 
 
@@ -57,6 +58,7 @@ def get_restart_trend(name):
 REPAIRS = {
     "healthcheck": "repair.py",      # 01-healthcheck: yanlis health-check adresi
     "missing_env": "repair_env.py",  # 02-missing-env: eksik ortam degiskeni
+    "oom": "repair_oom.py",          # 03-oom: bellek limiti cok dusuk  # YENI
 }
 
 
@@ -89,7 +91,8 @@ TOOLS = [
         "name": "get_health",
         "description": ("Bir konteynerin durumunu (running/exited/restarting), "
                         "sağlık durumunu (healthy/unhealthy), yeniden başlama "
-                        "sayısını ve çıkış kodunu verir."),
+                        "sayısını, çıkış kodunu ve bellek yüzünden öldürülüp "
+                        "öldürülmediğini (oom=true/false) verir."),
         "parameters": {"type": "object",
                        "properties": {"name": {"type": "string"}},
                        "required": ["name"]}}},
@@ -106,10 +109,11 @@ TOOLS = [
                         "'healthcheck': SADECE konteyner çalışıyor ama saglik=unhealthy ise. "
                         "'missing_env': SADECE konteyner sürekli yeniden başlıyor ve "
                         "loglarda KeyError ile eksik ortam değişkeni varsa. "
+                        "'oom': SADECE get_health oom=true ve cikis_kodu=137 gösteriyorsa. "
                         "Kullanıcı onay vermeden hiçbir şey değişmez."),
         "parameters": {"type": "object",
                        "properties": {"kind": {"type": "string",
-                                               "enum": ["healthcheck", "missing_env"]}},
+                                               "enum": ["healthcheck", "missing_env", "oom"]}},
                        "required": ["kind"]}}},
 ]
 
@@ -121,10 +125,10 @@ def chat(messages):
     req = urllib.request.Request(
         OLLAMA_URL, data=json.dumps(data).encode("utf-8"),
         headers={"Content-Type": "application/json"})
-    start = time.time()  # AUDIT
+    start = time.time()
     with urllib.request.urlopen(req, timeout=300) as resp:
         body = json.loads(resp.read().decode("utf-8"))
-    log_event("llm_call",  # AUDIT
+    log_event("llm_call",
               model=MODEL,
               latency_ms=int((time.time() - start) * 1000),
               prompt_tokens=body.get("prompt_eval_count"),
@@ -140,13 +144,13 @@ if __name__ == "__main__":
             "konteynerler için get_restart_trend ile Prometheus'tan kanıt al. "
             "Gerekirse loglarını oku. Sadece kanıt run_repair açıklamasındaki "
             "koşula uyuyorsa tamir başlat. Konteyner sadece durmuşsa (exited) "
-            "tamir yapma, raporda belirt. Tamirden sonra get_health ile tekrar "
-            "kontrol et. Sonunda kısa Türkçe rapor yaz: ne buldun, kanıtın ne "
-            "(sayılarla), ne yaptın, son durum ne."},
+            "ve oom=false ise tamir yapma, raporda belirt. Tamirden sonra "
+            "get_health ile tekrar kontrol et. Sonunda kısa Türkçe rapor yaz: "
+            "ne buldun, kanıtın ne (sayılarla), ne yaptın, son durum ne."},
         {"role": "user", "content": "Sistemimde bir sorun var mı? Varsa düzelt."},
     ]
 
-    log_event("session_start")  # AUDIT
+    log_event("session_start")
 
     for step in range(15):
         print(f"\n[Adım {step + 1}] LLM düşünüyor...")
@@ -157,24 +161,24 @@ if __name__ == "__main__":
         if not calls:
             print("\n=== RAPOR ===")
             print(msg.get("content", ""))
-            log_event("report", step=step + 1, text=msg.get("content", ""))  # AUDIT
+            log_event("report", step=step + 1, text=msg.get("content", ""))
             break
 
         for call in calls:
             name = call["function"]["name"]
             args = call["function"].get("arguments", {})
             print(f"  -> Araç çağrıldı: {name} {args}")
-            if name not in TOOL_FUNCS:  # bilinmeyen aracı çalıştırma
+            if name not in TOOL_FUNCS:
                 result = f"Bilinmeyen arac: {name}"
-                log_event("tool_rejected", tool=name, args=json.dumps(args))  # AUDIT
+                log_event("tool_rejected", tool=name, args=json.dumps(args))
             else:
                 start = time.time()
                 result = TOOL_FUNCS[name](**args)
-                log_event("tool_call", tool=name,  # AUDIT
+                log_event("tool_call", tool=name,
                           args=json.dumps(args, ensure_ascii=False),
                           latency_ms=int((time.time() - start) * 1000),
                           result=result[:300])
             messages.append({"role": "tool", "tool_name": name,
                              "content": result})
 
-    log_event("session_end")  # AUDIT
+    log_event("session_end")
