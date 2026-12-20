@@ -1,0 +1,9 @@
+services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "8090:80"
+  admin:
+    image: nginx:alpine
+    ports:
+      - "8090:80"   # HATA: web ile ayni port
