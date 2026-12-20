@@ -7,4 +7,4 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M   # HATA: limit cok dusuk
+          memory: 50M   # HATA: limit cok dusuk
