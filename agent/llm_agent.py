@@ -2,8 +2,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
+
+from audit import log_event  # AUDIT
 
 OLLAMA_URL = "http://172.16.7.97:11434/api/chat"
 MODEL = "AtaZeka:5b"
@@ -118,8 +121,15 @@ def chat(messages):
     req = urllib.request.Request(
         OLLAMA_URL, data=json.dumps(data).encode("utf-8"),
         headers={"Content-Type": "application/json"})
+    start = time.time()  # AUDIT
     with urllib.request.urlopen(req, timeout=300) as resp:
-        return json.loads(resp.read().decode("utf-8"))["message"]
+        body = json.loads(resp.read().decode("utf-8"))
+    log_event("llm_call",  # AUDIT
+              model=MODEL,
+              latency_ms=int((time.time() - start) * 1000),
+              prompt_tokens=body.get("prompt_eval_count"),
+              output_tokens=body.get("eval_count"))
+    return body["message"]
 
 
 if __name__ == "__main__":
@@ -136,6 +146,8 @@ if __name__ == "__main__":
         {"role": "user", "content": "Sistemimde bir sorun var mı? Varsa düzelt."},
     ]
 
+    log_event("session_start")  # AUDIT
+
     for step in range(15):
         print(f"\n[Adım {step + 1}] LLM düşünüyor...")
         msg = chat(messages)
@@ -145,12 +157,24 @@ if __name__ == "__main__":
         if not calls:
             print("\n=== RAPOR ===")
             print(msg.get("content", ""))
+            log_event("report", step=step + 1, text=msg.get("content", ""))  # AUDIT
             break
 
         for call in calls:
             name = call["function"]["name"]
             args = call["function"].get("arguments", {})
             print(f"  -> Araç çağrıldı: {name} {args}")
-            result = TOOL_FUNCS[name](**args)
+            if name not in TOOL_FUNCS:  # bilinmeyen aracı çalıştırma
+                result = f"Bilinmeyen arac: {name}"
+                log_event("tool_rejected", tool=name, args=json.dumps(args))  # AUDIT
+            else:
+                start = time.time()
+                result = TOOL_FUNCS[name](**args)
+                log_event("tool_call", tool=name,  # AUDIT
+                          args=json.dumps(args, ensure_ascii=False),
+                          latency_ms=int((time.time() - start) * 1000),
+                          result=result[:300])
             messages.append({"role": "tool", "tool_name": name,
                              "content": result})
+
+    log_event("session_end")  # AUDIT
